@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -55,11 +56,12 @@ from ares.observability.metrics import (
     get_metrics_output,
     MetricsMiddleware,
 )
-from ares.gateway.enforcer import RuntimeEnforcer
+from ares.gateway.enforcer import RuntimeEnforcer, get_audit_failure_count
 from ares.security.rate_limiter import MemoryRateLimiter, RateLimitMiddleware, create_rate_limiter
 from ares.security.signing import HmacVerifier, HmacVerificationMiddleware
 from ares.observability.logging import set_correlation_id, set_organization_id
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 orchestrator = TestOrchestrator(settings)
 
@@ -113,22 +115,22 @@ async def lifespan(app: FastAPI):
     if settings.auto_create_schema:
         try:
             Base.metadata.create_all(bind=engine)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error("Failed to auto-create database schema during startup: %s", exc, exc_info=True)
     app.state.orchestrator = orchestrator
     if settings.environment != "test":
         try:
             await orchestrator.start()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error("Failed to start TestOrchestrator during startup: %s", exc, exc_info=True)
     try:
         yield
     finally:
         if settings.environment != "test":
             try:
                 await orchestrator.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Error while stopping TestOrchestrator during shutdown: %s", exc, exc_info=True)
 
 
 app = FastAPI(title="ARES Security API", version="0.1.0", lifespan=lifespan)
@@ -295,6 +297,14 @@ async def healthz() -> dict:
         "status": "ok" if llm_status else "not_configured",
         "configured": llm_status,
     }
+
+    audit_failures = get_audit_failure_count()
+    checks["audit_logging"] = {
+        "status": "degraded" if audit_failures > 0 else "ok",
+        "failures": audit_failures,
+    }
+    if audit_failures > 0:
+        overall_status = "degraded"
 
     return {
         "status": overall_status,

@@ -125,3 +125,9 @@ def test_settings_production_fail_closed_defaults_and_rejections():
 
     with pytest.raises(ValueError, match="HMAC_SECRET"):
         Settings(**{**prod_kwargs, "HMAC_SECRET": "ares-dev-secret-key-42"})
+
+    with pytest.raises(ValueError, match="GATEWAY_CANARY_TOKEN"):
+        Settings(**{**prod_kwargs, "GATEWAY_CANARY_TOKEN": "CANARY_ARES_SECRET_42"})
+
+    with pytest.raises(ValueError, match="GATEWAY_CANARY_TOKEN"):
+        Settings(**{**prod_kwargs, "GATEWAY_CANARY_TOKEN": "   "})

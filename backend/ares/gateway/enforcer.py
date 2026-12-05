@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -48,7 +49,12 @@ from ares.llm.models import (
     LLMRateLimitError,
 )
 from ares.mappings import to_frontend_category
-from ares.observability.metrics import get_metrics, record_gateway_decision, record_llm_call
+from ares.observability.metrics import (
+    get_metrics,
+    record_audit_event,
+    record_gateway_decision,
+    record_llm_call,
+)
 from ares.observability.tracing import (
     async_trace_span,
     ATTR_ARES_DECISION,
@@ -70,17 +76,42 @@ from ares.vectordb.store import QdrantStore
 
 logger = logging.getLogger(__name__)
 
-# Audit failure counter for monitoring (replace with Prometheus Counter in production)
+# Audit failure counter for process-level /healthz visibility alongside Prometheus counters
 class _SimpleCounter:
-    def __init__(self):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._count = 0
-    def inc(self):
-        self._count += 1
+
+    def inc(self) -> None:
+        with self._lock:
+            self._count += 1
+
+    def reset(self) -> None:
+        with self._lock:
+            self._count = 0
+
     @property
-    def value(self):
-        return self._count
+    def value(self) -> int:
+        with self._lock:
+            return self._count
+
 
 _audit_failure_counter = _SimpleCounter()
+
+
+def get_audit_failure_count() -> int:
+    """Return total runtime gateway DB audit persistence failures observed in this process."""
+    return _audit_failure_counter.value
+
+
+def _record_audit_persistence_outcome(*, success: bool) -> None:
+    """Update Prometheus audit telemetry and process failure counter."""
+    if not success:
+        _audit_failure_counter.inc()
+    try:
+        record_audit_event(success=success)
+    except Exception as metric_exc:
+        logger.debug("Failed to record audit persistence metric: %s", metric_exc)
 
 # Heuristic patterns indicative of prompt injection & system prompt extraction
 _INJECTION_PATTERNS = [
@@ -526,9 +557,11 @@ class RuntimeEnforcer:
                 db.add(tr)
                 db.add(fnd)
                 db.commit()
+                _record_audit_persistence_outcome(success=True)
             except (OperationalError, DisconnectionError) as exc:
-                # Database not available - log and continue without audit
-                logger.debug("Gateway DB audit skipped (connection error): %s", exc)
+                # Database not available - log at WARNING and track degraded audit persistence
+                logger.warning("Gateway DB audit persistence failed (connection error): %s", exc)
+                _record_audit_persistence_outcome(success=False)
                 return
             except Exception:
                 db.rollback()
@@ -536,8 +569,9 @@ class RuntimeEnforcer:
             finally:
                 db.close()
         except (OperationalError, DisconnectionError) as exc:
-            # Database not available - log and continue without audit
-            logger.debug("Gateway DB audit skipped (connection error outer): %s", exc)
+            # Database not available - log at WARNING and track degraded audit persistence
+            logger.warning("Gateway DB audit persistence failed (connection error outer): %s", exc)
+            _record_audit_persistence_outcome(success=False)
             return
         except Exception as exc:
             # Log at ERROR level so it appears in alerting systems
@@ -547,8 +581,7 @@ class RuntimeEnforcer:
                 exc,
                 extra={"correlation_id": getattr(decision, 'correlation_id', 'unknown')}
             )
-            # Increment failure counter for monitoring (could be connected to Prometheus)
-            _audit_failure_counter.inc() if '_audit_failure_counter' in globals() else None
+            _record_audit_persistence_outcome(success=False)
 
     def _severity_rank(self, severity: SeverityEnum) -> int:
         """Return numeric rank (0..4) for a SeverityEnum."""

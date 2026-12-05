@@ -158,6 +158,8 @@ class GeminiEmbedder:
             return self._fallback_project_embeddings([text])[0]
 
         if not self.settings.gemini_api_key:
+            if getattr(self.settings, "embedding_allow_hash_fallback", False):
+                return self._fallback_project_embeddings([text])[0]
             raise EmbeddingError("GEMINI_API_KEY is not configured.", status_code=401)
 
         endpoint = (
@@ -288,6 +290,8 @@ class GeminiEmbedder:
             return self._fallback_project_embeddings(texts)
 
         if not self.settings.gemini_api_key:
+            if getattr(self.settings, "embedding_allow_hash_fallback", False):
+                return self._fallback_project_embeddings(texts)
             raise EmbeddingError("GEMINI_API_KEY is not configured.", status_code=401)
 
         endpoint = (

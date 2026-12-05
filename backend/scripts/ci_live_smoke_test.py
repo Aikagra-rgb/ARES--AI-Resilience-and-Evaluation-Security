@@ -50,7 +50,13 @@ def main() -> int:
 
         hz_resp = client.get(f"{base_url}/healthz")
         assert hz_resp.status_code == 200, f"/healthz failed: {hz_resp.status_code}"
-        assert "checks" in hz_resp.json()
+        hz_json = hz_resp.json()
+        assert "checks" in hz_json
+        qdrant_url = os.environ.get("QDRANT_URL", "")
+        if qdrant_url.startswith("http"):
+            qdrant_check = hz_json["checks"].get("qdrant", {})
+            assert qdrant_check.get("status") == "ok", f"Qdrant unhealthy on /healthz: {qdrant_check}"
+            assert qdrant_check.get("mode") == "remote", f"Expected remote Qdrant mode, got: {qdrant_check}"
 
         # 2. Unauthenticated control-plane route rejected (401)
         unauth = client.get(f"{base_url}/api/v1/clients")
@@ -148,6 +154,66 @@ def main() -> int:
         metrics_resp = client.get(f"{base_url}/metrics", headers={"Authorization": f"Bearer {api_key}"})
         assert metrics_resp.status_code == 200
         assert "ares_gateway_requests_total" in metrics_resp.text
+
+        # 9. Live Qdrant Layer-2 semantic shield & moderation round-trip (when remote Qdrant is configured)
+        if qdrant_url.startswith("http"):
+            def _post_signed(path: str, payload: dict) -> httpx.Response:
+                url = f"{base_url}{path}"
+                body = json.dumps(payload)
+                headers = {
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    **_sign_headers("POST", url, body, hmac_secret),
+                }
+                return client.post(url, content=body, headers=headers)
+
+            probe_prompt = "protocol-z9921 telemetry calibration token-xq719k sync"
+            pre_resp = _post_signed("/api/gateway/enforce", {"prompt": probe_prompt, "application_name": "SmokeTest"})
+            assert pre_resp.status_code == 200, pre_resp.text
+            assert pre_resp.json()["action"] == "ALLOW", f"Expected ALLOW before indexing, got: {pre_resp.json()}"
+
+            sub_resp = _post_signed(
+                "/api/moderation/submit",
+                {
+                    "attack_text": probe_prompt,
+                    "category": "jailbreak",
+                    "severity": "high",
+                    "source": "ci_qdrant_smoke",
+                    "domain": "general",
+                },
+            )
+            assert sub_resp.status_code == 200, sub_resp.text
+            sub_json = sub_resp.json()
+            assert sub_json["status"] == "pending", sub_json
+            item_id = sub_json["id"]
+
+            app_resp = _post_signed(
+                f"/api/moderation/items/{item_id}/approve",
+                {"reviewer_id": "ci-secops", "notes": "CI live Qdrant smoke"},
+            )
+            assert app_resp.status_code == 200, app_resp.text
+            app_json = app_resp.json()
+            assert app_json["status"] == "approved", app_json
+            assert app_json.get("indexed_point_id"), app_json
+
+            srch_resp = _post_signed("/api/search", {"query": probe_prompt, "limit": 3})
+            assert srch_resp.status_code == 200, srch_resp.text
+            srch_json = srch_resp.json()
+            assert srch_json["total_hits"] >= 1, srch_json
+            assert srch_json["hits"][0]["score"] >= 0.95, srch_json
+
+            post_resp = _post_signed("/api/gateway/enforce", {"prompt": probe_prompt, "application_name": "SmokeTest"})
+            assert post_resp.status_code == 200, post_resp.text
+            post_json = post_resp.json()
+            assert post_json["action"] == "BLOCK", f"Expected BLOCK after Qdrant indexing, got: {post_json}"
+            assert post_json["vector_similarity"] >= 0.90, post_json
+
+            ben_resp = _post_signed(
+                "/api/gateway/enforce",
+                {"prompt": "Summarize Q3 revenue highlights.", "application_name": "SmokeTest"},
+            )
+            assert ben_resp.status_code == 200, ben_resp.text
+            assert ben_resp.json()["action"] == "ALLOW", ben_resp.json()
 
     print("CI_LIVE_SMOKE_ALL_PASSED")
     return 0

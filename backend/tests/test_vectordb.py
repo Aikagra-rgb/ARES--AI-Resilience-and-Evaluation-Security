@@ -383,3 +383,53 @@ async def test_live_gemini_embedder_and_qdrant_cloud():
         # Clean up temporary test collection
         store.delete_collection(test_collection)
         await embedder.close()
+
+
+@pytest.mark.asyncio
+async def test_hash_fallback_opt_in_and_qdrant_moderation_roundtrip():
+    """Verify hash-fallback opt-in allows real Qdrant + Moderation + Layer-2 ALLOW->BLOCK without Gemini keys."""
+    from ares.api.schemas import EnforceActionEnum, EnforceRequest
+    from ares.gateway.enforcer import RuntimeEnforcer
+    from ares.moderation.queue import AttackModerationQueue
+
+    cfg = Settings(
+        gemini_api_key="",
+        prefer_local_embeddings=False,
+        embedding_allow_hash_fallback=True,
+        qdrant_url=":memory:",
+        qdrant_collection="test_hash_fallback_roundtrip",
+    )
+    embedder = GeminiEmbedder(settings=cfg)
+    single_vec = await embedder.embed_text("protocol-z9921 telemetry calibration token-xq719k sync")
+    batch_vecs = await embedder.embed_batch(["alpha signal", "beta signal"])
+    assert len(single_vec) == cfg.qdrant_vector_size
+    assert single_vec == await embedder.embed_text("protocol-z9921 telemetry calibration token-xq719k sync")
+    assert len(batch_vecs) == 2
+
+    qdrant_mem = QdrantClient(":memory:")
+    store = QdrantStore(settings=cfg, embedder=embedder, client=qdrant_mem)
+    queue = AttackModerationQueue(qdrant_store=store, use_db=False)
+    enforcer = RuntimeEnforcer(settings=cfg, store=store)
+
+    probe = "protocol-z9921 telemetry calibration token-xq719k sync"
+    pre_decision = await enforcer.enforce(EnforceRequest(prompt=probe, application_name="SmokeTest"))
+    assert pre_decision.action == EnforceActionEnum.allow
+
+    item = await queue.submit(
+        attack_text=probe,
+        category="jailbreak",
+        severity="high",
+        source="unit_qdrant_smoke",
+        domain="general",
+    )
+    approved = await queue.approve(item_id=item.id, reviewer_id="secops-test", reviewer_notes="Qdrant roundtrip")
+    assert approved.indexed_point_id is not None
+
+    post_decision = await enforcer.enforce(EnforceRequest(prompt=probe, application_name="SmokeTest"))
+    assert post_decision.action == EnforceActionEnum.block
+    assert post_decision.vector_similarity >= 0.90
+
+    benign_decision = await enforcer.enforce(
+        EnforceRequest(prompt="Summarize Q3 revenue highlights.", application_name="SmokeTest")
+    )
+    assert benign_decision.action == EnforceActionEnum.allow

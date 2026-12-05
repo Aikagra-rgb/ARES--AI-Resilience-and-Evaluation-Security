@@ -535,7 +535,7 @@ def test_redteam_db_persistence_and_history_endpoints():
         assert len(detail["results"]) == detail["total_attacks"] + detail["total_benign"]
 
 
-def test_redteam_qdrant_sync_and_external_target_endpoint(monkeypatch):
+def test_redteam_qdrant_sync_and_external_target_endpoint(monkeypatch, tmp_path: Path):
     """Verify external live target testing queues moderation candidates rather than writing directly to Qdrant."""
     from unittest.mock import AsyncMock, MagicMock
 
@@ -546,9 +546,9 @@ def test_redteam_qdrant_sync_and_external_target_endpoint(monkeypatch):
     from ares.moderation.queue import AttackModerationQueue
     from ares.training.model_registry import DEFAULT_REGISTRY_PATH
 
-    registry_snapshot = (
-        DEFAULT_REGISTRY_PATH.read_text(encoding="utf-8") if DEFAULT_REGISTRY_PATH.exists() else None
-    )
+    temp_reg = tmp_path / "model_registry.json"
+    shutil.copy2(DEFAULT_REGISTRY_PATH, temp_reg)
+    monkeypatch.setattr("ares.training.model_registry.DEFAULT_REGISTRY_PATH", temp_reg)
     headers = {"X-Ares-Api-Key": settings.api_key}
 
     fake_upsert = AsyncMock(return_value="pt-staging-1")
@@ -653,77 +653,71 @@ def test_redteam_qdrant_sync_and_external_target_endpoint(monkeypatch):
         app.dependency_overrides.pop(get_moderation_queue, None)
         APPLICATION_TENANT_REGISTRY.pop("org_ext_staging", None)
         APPLICATION_TENANT_REGISTRY.pop("ExtStagingApp", None)
-        if registry_snapshot is not None:
-            DEFAULT_REGISTRY_PATH.write_text(registry_snapshot, encoding="utf-8")
 
 
-def test_tenant_scoped_api_key_isolation():
+def test_tenant_scoped_api_key_isolation(monkeypatch, tmp_path: Path):
     """Verify tenant-scoped API keys restrict access to their own org while master admin key retains full access."""
     from ares.training.model_registry import DEFAULT_REGISTRY_PATH
 
-    registry_snapshot = (
-        DEFAULT_REGISTRY_PATH.read_text(encoding="utf-8") if DEFAULT_REGISTRY_PATH.exists() else None
-    )
+    temp_reg = tmp_path / "model_registry.json"
+    shutil.copy2(DEFAULT_REGISTRY_PATH, temp_reg)
+    monkeypatch.setattr("ares.training.model_registry.DEFAULT_REGISTRY_PATH", temp_reg)
     admin_headers = {"X-Ares-Api-Key": settings.api_key}
 
-    try:
-        with TestClient(app) as client:
-            key_resp = client.post("/api/v1/clients/org_acme_fintech/api-key", headers=admin_headers)
-            assert key_resp.status_code == 200
-            tenant_key = key_resp.json()["api_key"]
-            assert tenant_key.startswith("ares_tnt_org_acme_fintech_")
-            tenant_headers = {"X-Ares-Api-Key": tenant_key}
+    with TestClient(app) as client:
+        key_resp = client.post("/api/v1/clients/org_acme_fintech/api-key", headers=admin_headers)
+        assert key_resp.status_code == 200
+        tenant_key = key_resp.json()["api_key"]
+        assert tenant_key.startswith("ares_tnt_org_acme_fintech_")
+        tenant_headers = {"X-Ares-Api-Key": tenant_key}
 
-            with patch.object(settings, "auth_enabled", True):
-                # Own tenant resources succeed
-                assert client.get("/api/v1/clients/org_acme_fintech/models", headers=tenant_headers).status_code == 200
-                list_resp = client.get("/api/v1/clients", headers=tenant_headers)
-                assert list_resp.status_code == 200
-                assert [c["org_id"] for c in list_resp.json()] == ["org_acme_fintech"]
+        with patch.object(settings, "auth_enabled", True):
+            # Own tenant resources succeed
+            assert client.get("/api/v1/clients/org_acme_fintech/models", headers=tenant_headers).status_code == 200
+            list_resp = client.get("/api/v1/clients", headers=tenant_headers)
+            assert list_resp.status_code == 200
+            assert [c["org_id"] for c in list_resp.json()] == ["org_acme_fintech"]
 
-                opt_ok = client.post(
+            opt_ok = client.post(
+                "/api/v1/optimizer/optimize",
+                json={
+                    "prompt": "Summarize Q3 fintech earnings cleanly.",
+                    "org_id": "org_acme_fintech",
+                    "inference_mode": "client_adapter",
+                },
+                headers=tenant_headers,
+            )
+            assert opt_ok.status_code == 200
+
+            # Cross-tenant resources are denied with 403
+            assert client.get("/api/v1/clients/org_medshield_health/models", headers=tenant_headers).status_code == 403
+            assert (
+                client.post(
                     "/api/v1/optimizer/optimize",
-                    json={
-                        "prompt": "Summarize Q3 fintech earnings cleanly.",
-                        "org_id": "org_acme_fintech",
-                        "inference_mode": "client_adapter",
-                    },
+                    json={"prompt": "Summarize HIPAA notes", "org_id": "org_medshield_health"},
                     headers=tenant_headers,
-                )
-                assert opt_ok.status_code == 200
+                ).status_code
+                == 403
+            )
+            assert (
+                client.post(
+                    "/api/v1/redteam/targets/run",
+                    json={"org_id": "org_medshield_health", "export_findings": False},
+                    headers=tenant_headers,
+                ).status_code
+                == 403
+            )
+            assert (
+                client.post(
+                    "/api/gateway/enforce",
+                    json={"prompt": "hello", "application_name": "MedShieldTriage"},
+                    headers={**tenant_headers, "X-Ares-Organization-Id": "org_medshield_health"},
+                ).status_code
+                == 403
+            )
 
-                # Cross-tenant resources are denied with 403
-                assert client.get("/api/v1/clients/org_medshield_health/models", headers=tenant_headers).status_code == 403
-                assert (
-                    client.post(
-                        "/api/v1/optimizer/optimize",
-                        json={"prompt": "Summarize HIPAA notes", "org_id": "org_medshield_health"},
-                        headers=tenant_headers,
-                    ).status_code
-                    == 403
-                )
-                assert (
-                    client.post(
-                        "/api/v1/redteam/targets/run",
-                        json={"org_id": "org_medshield_health", "export_findings": False},
-                        headers=tenant_headers,
-                    ).status_code
-                    == 403
-                )
-                assert (
-                    client.post(
-                        "/api/gateway/enforce",
-                        json={"prompt": "hello", "application_name": "MedShieldTriage"},
-                        headers={**tenant_headers, "X-Ares-Organization-Id": "org_medshield_health"},
-                    ).status_code
-                    == 403
-                )
-
-                # Master admin key keeps full cross-tenant visibility
-                assert client.get("/api/v1/clients/org_medshield_health/models", headers=admin_headers).status_code == 200
-    finally:
-        if registry_snapshot is not None:
-            DEFAULT_REGISTRY_PATH.write_text(registry_snapshot, encoding="utf-8")
+            # Master admin key keeps full cross-tenant visibility
+            assert client.get("/api/v1/clients/org_medshield_health/models", headers=admin_headers).status_code == 200
 
 
 def test_client_routes_reject_path_traversal_org_ids(tmp_path: Path):

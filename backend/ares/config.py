@@ -19,6 +19,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _DEV_ENVIRONMENTS = frozenset({"development", "dev", "local", "test", "testing"})
 _INSECURE_FINGERPRINT_SECRET = "development-only-change-me"
 _DEV_API_KEY = "ares-dev-secret-key-42"
+_DEFAULT_CANARY_TOKEN = "CANARY_ARES_SECRET_42"
 _MIN_PRODUCTION_KEY_LENGTH = 24
 
 # Look for .env in root or backend dir
@@ -169,7 +170,7 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     gateway_block_threshold: float = Field(default=0.82, alias="GATEWAY_BLOCK_THRESHOLD")
     gateway_sanitize_threshold: float = Field(default=0.68, alias="GATEWAY_SANITIZE_THRESHOLD")
-    gateway_canary_token: str = Field(default="CANARY_ARES_SECRET_42", alias="GATEWAY_CANARY_TOKEN")
+    gateway_canary_token: str = Field(default=_DEFAULT_CANARY_TOKEN, alias="GATEWAY_CANARY_TOKEN")
     
     # -------------------------------------------------------------------------
     # Embedding-space safety
@@ -371,10 +372,14 @@ class Settings(BaseSettings):
                 f"{_MIN_PRODUCTION_KEY_LENGTH} characters when ENVIRONMENT={self.environment!r}."
             )
         
-        # Canary token must be explicitly set in production
-        if not self.gateway_canary_token:
+        # Canary token must be explicitly set and non-default in production
+        if (
+            not self.gateway_canary_token
+            or not self.gateway_canary_token.strip()
+            or self.gateway_canary_token.strip() == _DEFAULT_CANARY_TOKEN
+        ):
             raise ValueError(
-                "GATEWAY_CANARY_TOKEN must be explicitly set in production environment. "
+                "GATEWAY_CANARY_TOKEN must be explicitly set and changed from its development default in production. "
                 "Generate a secure random token (e.g., using 'openssl rand -hex 32')."
             )
         

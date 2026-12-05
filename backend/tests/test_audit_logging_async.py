@@ -97,3 +97,54 @@ async def test_audit_logging_fallback_in_sync_context(mock_store):
         with patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")):
             enforcer._record_audit_event(resp, req)
             assert called is True
+
+
+def test_audit_persistence_failure_tracks_metrics_and_degrades_healthz(mock_store, monkeypatch):
+    """Verify DB audit failures increment failure telemetry, export Prometheus metrics, and surface on /healthz."""
+    from datetime import datetime, timezone
+    from fastapi.testclient import TestClient
+    from sqlalchemy.exc import OperationalError
+
+    from app.main import app
+    from ares.api.schemas import EnforceResponse, SeverityEnum
+    from ares.gateway.enforcer import _audit_failure_counter, get_audit_failure_count
+    from ares.observability.metrics import get_metrics_output
+
+    _audit_failure_counter.reset()
+    enforcer = RuntimeEnforcer(settings=settings, store=mock_store)
+    monkeypatch.setattr(enforcer.settings, "environment", "development")
+
+    req = EnforceRequest(prompt="test", application_name="AuditTestApp")
+    resp = EnforceResponse(
+        action=EnforceActionEnum.allow,
+        risk_score=0,
+        severity=SeverityEnum.safe,
+        matched_technique=None,
+        vector_similarity=0.0,
+        sanitized_prompt=None,
+        explanation="test",
+        latency_ms=1.0,
+        correlation_id="audit-fail-1234",
+        timestamp=datetime.now(timezone.utc),
+    )
+
+    try:
+        with patch(
+            "app.database.SessionLocal",
+            side_effect=OperationalError("stmt", {}, RuntimeError("db offline")),
+        ):
+            enforcer._persist_audit_event_sync(resp, req)
+
+        assert get_audit_failure_count() >= 1
+        prom_text = get_metrics_output().decode("utf-8")
+        assert "ares_audit_failures_total" in prom_text
+
+        with TestClient(app) as client:
+            hz = client.get("/healthz")
+            assert hz.status_code == 200
+            body = hz.json()
+            assert body["status"] == "degraded"
+            assert body["checks"]["audit_logging"]["status"] == "degraded"
+            assert body["checks"]["audit_logging"]["failures"] >= 1
+    finally:
+        _audit_failure_counter.reset()
