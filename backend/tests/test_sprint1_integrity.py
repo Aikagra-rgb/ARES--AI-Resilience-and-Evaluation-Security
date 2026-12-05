@@ -405,3 +405,27 @@ def test_dashboard_dynamic_trends_and_incidents() -> None:
         assert seeded["category"] == "role_manipulation"
         assert seeded["severity"] == "high"
 
+
+def test_get_current_user_upsert_is_idempotent_under_repeated_calls() -> None:
+    """Verify conflict-safe get_current_user resolves the same Local development org/user cleanly."""
+    from app.database import SessionLocal
+    from app.dependencies import get_current_user
+    from ares.config import settings as ares_settings
+
+    first_ids = []
+    for _ in range(3):
+        db = SessionLocal()
+        try:
+            u = get_current_user(
+                db=db,
+                x_ares_user_email="idempotent@ares.local",
+                x_ares_api_key=ares_settings.api_key,
+                authorization=None,
+            )
+            first_ids.append((u.organization_id, u.id, u.email))
+        finally:
+            db.close()
+
+    assert len(set(first_ids)) == 1
+    assert first_ids[0][2] == "idempotent@ares.local"
+

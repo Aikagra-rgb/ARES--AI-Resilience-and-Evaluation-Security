@@ -14,7 +14,7 @@ import hashlib
 import hmac
 from typing import Any, Dict, Optional
 
-from fastapi import HTTPException, Header, Security, status
+from fastapi import Depends, HTTPException, Header, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from ares.config import settings
@@ -127,6 +127,18 @@ async def verify_api_key(
         "organization_id": org_id,
         "is_admin": is_admin,
     }
+
+
+async def require_admin(
+    auth_ctx: Dict[str, Any] = Depends(verify_api_key),
+) -> Dict[str, Any]:
+    """Require an administrator identity; reject tenant-scoped API keys with HTTP 403."""
+    if not auth_ctx.get("is_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges are required for this operation.",
+        )
+    return auth_ctx
 
 
 def enforce_tenant_access(

@@ -15,6 +15,9 @@
         <a class="button button-secondary" style="font-size:0.82rem;padding:0.4rem 0.8rem;" href="/redteam/custom">
             🎯 Custom Prompt Evaluation
         </a>
+        <a class="button button-secondary" style="font-size:0.82rem;padding:0.4rem 0.8rem;" href="/moderation">
+            🛡️ Moderation Queue
+        </a>
         <a class="button button-secondary" style="font-size:0.82rem;padding:0.4rem 0.8rem;" href="/clients">
             📊 Client ML Stats
         </a>
@@ -94,6 +97,13 @@
         </button>
         <a class="button button-secondary" href="/redteam/custom">Open Custom System Prompt Stress-Tester →</a>
     </div>
+
+    @if (_isRunning)
+    {
+        <div style="margin-top:0.85rem;padding:0.75rem;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);border-radius:6px;color:#fde68a;font-size:0.83rem;">
+            ⏳ Campaign running: live external endpoints (such as Render) are probed concurrently (up to 4 at a time) and may take 30–60s on cold start. Uncheck <strong>Compare Unprotected Baseline vs. ARES-Protected</strong> for a fast ARES-only sweep.
+        </div>
+    }
 </section>
 
 @if (_runResult is not null)
@@ -122,7 +132,7 @@
                 Run <span class="subtle-code">@_runResult.RunId</span>
                 @if (_runResult.ModerationCandidatesSubmitted > 0)
                 {
-                    <span> · Moderation Queued: @_runResult.ModerationCandidatesSubmitted</span>
+                    <span> · Moderation Queued: @_runResult.ModerationCandidatesSubmitted (<a href="/moderation">Review &amp; Approve →</a>)</span>
                 }
                 @if (_runResult.RetrainedOrgs.Count > 0)
                 {

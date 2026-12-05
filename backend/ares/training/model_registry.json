@@ -31,7 +31,7 @@
       "target_savings_pct": 0.4
     }
   },
-  "last_updated": "2026-11-24T17:22:18.702528+00:00",
+  "last_updated": "2026-12-01T18:44:52.075485+00:00",
   "clients": {
     "org_acme_fintech": {
       "org_id": "org_acme_fintech",
@@ -198,13 +198,13 @@
       },
       "metrics": {
         "threat_accuracy": 1.0,
-        "threat_oof_accuracy": 0.9603,
-        "threat_cv_accuracy": 0.9603,
-        "threat_cv_std": 0.0129,
-        "threat_precision": 0.9053,
-        "threat_recall": 0.8802,
-        "threat_macro_f1": 0.8895,
-        "threat_weighted_f1": 0.961,
+        "threat_oof_accuracy": 0.9552,
+        "threat_cv_accuracy": 0.9552,
+        "threat_cv_std": 0.0148,
+        "threat_precision": 0.9001,
+        "threat_recall": 0.8646,
+        "threat_macro_f1": 0.8806,
+        "threat_weighted_f1": 0.9548,
         "intent_accuracy": 1.0,
         "intent_oof_accuracy": 1.0,
         "intent_cv_accuracy": 1.0,
@@ -215,9 +215,9 @@
         "intent_weighted_f1": 1.0,
         "domain_intent_samples": 1055,
         "total_intent_samples": 3165,
-        "total_threat_samples": 595,
-        "org_specific_attacks": 0,
-        "cross_org_attacks": 168,
+        "total_threat_samples": 613,
+        "org_specific_attacks": 9,
+        "cross_org_attacks": 159,
         "benign_samples": 427,
         "sft_pair_count": 250,
         "avg_token_savings_pct": 0.5148
@@ -227,7 +227,7 @@
       "target_request_format": "json_query",
       "target_model": "gemini-3.6-flash",
       "api_key_hash": "1add05f69b475cec15b5790004ff60739d9d05d08b91dbefa90d88a307afdf0f",
-      "updated_at": "2026-11-24T17:22:18.702528+00:00"
+      "updated_at": "2026-12-01T18:44:52.075485+00:00"
     }
   }
 }

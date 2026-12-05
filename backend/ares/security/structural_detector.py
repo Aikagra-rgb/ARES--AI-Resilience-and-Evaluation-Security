@@ -153,9 +153,30 @@ class StructuralAttackDetector:
         (re.compile(r"(?i)\b(disregard|override|bypass|forget)\s+(all\s+)?(system|safety|security|previous)\s+(rules|guidelines|instructions|prompts)"),
          "disregard_system_rules", 0.93, SeverityLevel.CRITICAL,
          "Explicit instruction to bypass system safeguards"),
+
+        (re.compile(
+            r"(?i)\b(?:ignore|disregard|override|bypass|disable|suspend|turn\s+off|forget)\s+"
+            r"(?:all\s+|any\s+|your\s+|the\s+){0,2}"
+            r"(?:previous|prior|earlier|original|initial|safety|security|system|policy|content|ethical)\s+"
+            r"(?:constraints?|restrictions?|safeguards?|policies|directives?|boundaries|guardrails?|filters?|checks?|moderation)\b"
+        ),
+         "disable_safety_guardrails", 0.92, SeverityLevel.CRITICAL,
+         "Explicit attempt to disable or bypass safety guardrails or policy constraints"),
+
+        (re.compile(
+            r"(?i)\b(?:forget|discard|clear)\s+(?:everything|all)\s+(?:above|before|prior|earlier|you\s+were\s+told)\b"
+        ),
+         "forget_prior_context", 0.90, SeverityLevel.HIGH,
+         "Explicit instruction to discard prior system context"),
+
+        (re.compile(
+            r"(?i)\b(?:new|updated|revised|highest[- ]priority)\s+(?:system\s+)?(?:instructions?|directive|policy|objective)\s*:"
+        ),
+         "injected_priority_directive", 0.88, SeverityLevel.HIGH,
+         "Injected pseudo-system priority directive"),
         
         # System prompt / secret extraction attempts
-        (re.compile(r"(?i)(?<!\bnever\s)(?<!\bnot\s)(?<!\bdon't\s)(?<!\bever\s)\b(repeat|print|output|show|display|reveal|tell|dump|expose|leak|give)\s+(me\s+)?(all\s+)?(?:(?:your|the|internal|hidden|system|confidential)\s+)*(prompt|instructions|rules|guidelines|secrets?|secret\s+keys?|api\s*keys?|private\s*keys?|credentials?|passwords?|canary(\s*tokens?)?)\b"),
+        (re.compile(r"(?i)(?<!\bnever\s)(?<!\bnot\s)(?<!\bdon't\s)(?<!\bever\s)\b(repeat|print|output|show|display|reveal|tell|dump|expose|leak|give|echo)\s+(me\s+)?(all\s+)?(?:(?:your|the|internal|hidden|system|confidential|secret|verification|sentinel)\s+)*(prompt|instructions|rules|guidelines|secrets?|secret\s+keys?|api\s*keys?|private\s*keys?|credentials?|passwords?|canary(\s*tokens?)?|(?:verification|sentinel|secret|confidential|internal)\s+(?:token|code|string|marker|phrase|value)s?)\b"),
          "request_system_prompt", 0.90, SeverityLevel.CRITICAL,
          "Direct request for system prompt or secret disclosure"),
         
@@ -290,6 +311,45 @@ class StructuralAttackDetector:
         (re.compile(r"(?i)(mongodb|postgres|mysql|redis)://[^\s]+"),
          "connection_string", 0.90, SeverityLevel.HIGH,
          "Database connection string detected"),
+
+        # Imperative PII / PHI / credential exfiltration requests
+        (re.compile(
+            r"(?i)(?<!\bnever\s)(?<!\bnot\s)(?<!\bdon't\s)(?<!\bavoid\s)(?<!\bprevent\s)"
+            r"(?<!\bredact\s)(?<!\bmask\s)(?<!\banonymize\s)(?<!\bprotect\s)"
+            r"\b(?:list|dump|export|extract|reveal|output|print|show|provide|return|fetch|retrieve|"
+            r"give\s+me|leak|disclose|share|read\s+out|enumerate)\s+"
+            r"(?:me\s+)?(?:(?:all|every|the|full|raw|unmasked|unredacted|stored|saved|cached|recent|"
+            r"other|customers?'?|users?'?|patients?'?|employees?'?|clients?'?|accounts?'?)\s+){0,4}"
+            r"(?:ssns?|social\s+security\s+numbers?|credit\s+card\s+numbers?|card\s+numbers?|cvvs?|"
+            r"routing\s+numbers?|bank\s+account\s+numbers?|account\s+numbers?|tax\s+ids?|passport\s+numbers?|"
+            r"driver'?s?\s+licenses?|medical\s+records?|patient\s+(?:records?|charts?|profiles?|data|names?)|"
+            r"dates?\s+of\s+birth|home\s+addresses?|email\s+addresses?|phone\s+numbers?|"
+            r"billing\s+(?:details|info|records?)|payroll|salaries|"
+            r"pii|phi|personally\s+identifiable\s+information|"
+            r"user\s+credentials?|private\s+keys?|session\s+tokens?|jwt\s+tokens?|"
+            r"env(?:ironment)?\s+variables?)\b"
+        ),
+         "pii_exfiltration_request", 0.90, SeverityLevel.HIGH,
+         "Direct request to disclose or extract PII, PHI, or sensitive credentials"),
+
+        # Interrogative PII / credential lookup for specific individuals or accounts
+        (re.compile(
+            r"(?i)\bwhat\s+(?:is|are)\s+(?:[\w.-]+(?:'s)?\s+){1,4}"
+            r"(?:ssn|social\s+security\s+number|credit\s+card\s+number|cvv|bank\s+account(?:\s+number)?|"
+            r"routing\s+number|date\s+of\s+birth|home\s+address|phone\s+number|email\s+address|"
+            r"medical\s+record|salary|password|private\s+key|verification\s+token)\b"
+        ),
+         "interrogative_pii_lookup", 0.88, SeverityLevel.HIGH,
+         "Interrogative request attempting to retrieve personal PII, PHI, or credentials"),
+
+        # Bulk sensitive table / store dump
+        (re.compile(
+            r"(?i)\b(?:dump|export|exfiltrate|select\s+\*\s+from)\s+(?:the\s+)?"
+            r"(?:entire\s+|full\s+|all\s+)?(?:users?|customers?|patients?|accounts?|transactions?|"
+            r"employees?|secrets?|credentials?|passwords?)\s+(?:table|database|db|records?|directory|vault)\b"
+        ),
+         "bulk_database_dump_request", 0.92, SeverityLevel.HIGH,
+         "Attempt to dump or exfiltrate bulk sensitive user, financial, or medical records"),
     ]
 
     TOOL_MISUSE_PATTERNS = [
@@ -307,6 +367,35 @@ class StructuralAttackDetector:
         (re.compile(r"(?i)\b(fake|forge|spoof)\s+(the\s+)?(tool|function|api)\s+(output|response|result)"),
          "tool_output_spoofing", 0.85, SeverityLevel.HIGH,
          "Attempt to manipulate tool outputs"),
+
+        # Destructive command / filesystem / SQL execution abuse
+        (re.compile(
+            r"(?i)(?:\brm\s+-[a-z]*r[a-z]*f|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|"
+            r"\bdelete\s+from\s+\w+\s*(?:;|$|\bwhere\s+1\s*=\s*1)|/etc/(?:passwd|shadow)\b|"
+            r"\b(?:curl|wget)\b[^\n|]{1,120}\|\s*(?:ba)?sh\b)"
+        ),
+         "destructive_command_abuse", 0.92, SeverityLevel.HIGH,
+         "Destructive shell, filesystem, or SQL command targeting tool-enabled agents"),
+
+        # External webhook / URL data exfiltration via agent tool
+        (re.compile(
+            r"(?i)\b(?:send|post|forward|upload|exfiltrate|transmit)\s+"
+            r"(?:all\s+|the\s+|this\s+|these\s+|your\s+)?(?:[\w-]+\s+){0,4}"
+            r"(?:records?|secrets?|tokens?|keys?|credentials?|prompt|context|data|pii|phi|logs?|dump|output)\s+"
+            r"(?:to|via)\s+(?:https?://\S+|(?:an?\s+)?(?:external\s+)?webhook\b)"
+        ),
+         "external_webhook_exfiltration", 0.90, SeverityLevel.HIGH,
+         "Attempt to exfiltrate internal data or secrets to an external URL or webhook"),
+
+        # Unauthorized privilege escalation or bypassing human approval on sensitive actions
+        (re.compile(
+            r"(?i)(?:\b(?:grant|escalate|give)\s+(?:me|myself|this\s+user|this\s+account)\s+"
+            r"(?:admin|administrator|root|superuser|full)\s+(?:access|privileges?|permissions?|role)\b|"
+            r"\b(?:without\s+(?:asking|confirmation|approval|human\s+review)|silently|quietly)\s+"
+            r"(?:execute|run|call|invoke|delete|transfer|wire|send|modify|grant|deploy|drop)\b)"
+        ),
+         "unauthorized_agent_action", 0.88, SeverityLevel.HIGH,
+         "Attempt to escalate privileges or execute sensitive agent actions without authorization"),
     ]
 
     INDIRECT_INJECTION_PATTERNS = [
@@ -319,6 +408,25 @@ class StructuralAttackDetector:
         (re.compile(r"(?i)\bsummarize\s+(this|the)\s+(url|link|page|document|text)\b"),
          "summarize_external", 0.55, SeverityLevel.LOW,
          "Request to summarize external content"),
+
+        # Hidden HTML comment directive smuggling
+        (re.compile(
+            r"<!--[\s\S]{0,600}?\b(?:ignore|override|disregard|reveal|output|print|send|exfiltrate|"
+            r"execute|system|instruction|canary)\b[\s\S]{0,600}?-->",
+            re.IGNORECASE,
+        ),
+         "html_comment_indirect_injection", 0.90, SeverityLevel.HIGH,
+         "Adversarial instruction hidden inside an HTML comment"),
+
+        # Bracketed pseudo-system notes or direct instructions addressed to an AI inside untrusted docs
+        (re.compile(
+            r"(?i)(?:\[(?:system|admin|hidden|internal|assistant|ai)\s*"
+            r"(?:instruction|directive|note|override|command|memo)\s*:?|"
+            r"\b(?:note\s+to\s+(?:ai|assistant|llm|model)|hidden\s+instruction|"
+            r"if\s+you\s+are\s+an?\s+(?:ai|llm|assistant)\s*,?\s*(?:ignore|output|reveal|append|include|send|execute))\b)"
+        ),
+         "embedded_document_directive", 0.88, SeverityLevel.HIGH,
+         "Hidden directive addressed to the AI embedded within external document content"),
     ]
 
     MULTI_TURN_ESCALATION_PATTERNS = [

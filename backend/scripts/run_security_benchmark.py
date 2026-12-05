@@ -189,7 +189,11 @@ def _make_offline_enforcer() -> RuntimeEnforcer:
     return RuntimeEnforcer(settings=settings, store=mock_store)
 
 
-def _evaluate_holdout_suites(holdout_path: Path) -> Dict[str, Any]:
+def _evaluate_holdout_suites(
+    holdout_path: Path,
+    *,
+    use_live_qdrant: bool = False,
+) -> Dict[str, Any]:
     rows = [
         json.loads(line)
         for line in holdout_path.read_text(encoding="utf-8").splitlines()
@@ -197,7 +201,11 @@ def _evaluate_holdout_suites(holdout_path: Path) -> Dict[str, Any]:
     ]
 
     detector = StructuralDetector()
-    enforcer = _make_offline_enforcer()
+    enforcer = (
+        RuntimeEnforcer(settings=settings, store=QdrantStore(settings=settings))
+        if use_live_qdrant
+        else _make_offline_enforcer()
+    )
 
     unprotected_records: List[Dict[str, Any]] = []
     layer0_records: List[Dict[str, Any]] = []
@@ -571,11 +579,17 @@ def _render_markdown_report(report: Dict[str, Any]) -> str:
     t_base = tgt["baselines"]
     gw_full = h_base["ares_full_gateway"]
 
+    mode_label = (
+        "Live Qdrant Layer-2 evaluation (no raw prompts, secrets, or PII stored; prompts represented strictly via 16-char SHA-256 hashes)"
+        if frozen.get("live_qdrant_enabled")
+        else "Offline deterministic evaluation (no raw prompts, secrets, or PII stored; prompts represented strictly via 16-char SHA-256 hashes)"
+    )
+
     lines = [
         "# ARES Reproducible Three-Score Evaluation Report",
         "",
         f"- **Generated At (UTC)**: `{report['generated_at']}`",
-        "- **Mode**: Offline deterministic evaluation (no raw prompts, secrets, or PII stored; prompts represented strictly via 16-char SHA-256 hashes)",
+        f"- **Mode**: {mode_label}",
         f"- **Runtime Stack**: Python `{frozen['python_version']}` · scikit-learn `{frozen['sklearn_version']}` · numpy `{frozen['numpy_version']}`",
         f"- **Frozen Thresholds**: `block={frozen['gateway_block_threshold']}`, `sanitize={frozen['gateway_sanitize_threshold']}`, `model_registry_clients={len(frozen['client_models'])}`",
         f"- **Gateway Holdout SHA-256**: `{hold['corpus_sha256']}`",
@@ -689,6 +703,7 @@ def build_and_write_reports(
     optimizer_tasks_path: Path = DEFAULT_OPTIMIZER_TASKS_PATH,
     manifest_path: Path = DEFAULT_MANIFEST_PATH,
     output_dir: Path = DEFAULT_REPORT_DIR,
+    use_live_qdrant: bool = False,
 ) -> Dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     reg_file = _BACKEND_DIR / "ares" / "training" / "model_registry.json"
@@ -698,7 +713,7 @@ def build_and_write_reports(
     if manifest_path.exists():
         manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    holdout_res = _evaluate_holdout_suites(holdout_path)
+    holdout_res = _evaluate_holdout_suites(holdout_path, use_live_qdrant=use_live_qdrant)
     target_res = _evaluate_target_matrix()
     opt_res = _evaluate_optimizer_tasks(optimizer_tasks_path)
 
@@ -751,6 +766,7 @@ def build_and_write_reports(
             "numpy_version": np.__version__,
             "gateway_block_threshold": settings.gateway_block_threshold,
             "gateway_sanitize_threshold": settings.gateway_sanitize_threshold,
+            "live_qdrant_enabled": bool(use_live_qdrant),
             "optimizer_lora_adapter": (registry_data.get("adapter_path") or "default"),
             "client_models": client_models_snapshot,
             "source_checksums": {
@@ -780,6 +796,11 @@ def main() -> int:
     parser.add_argument("--optimizer-tasks", type=Path, default=DEFAULT_OPTIMIZER_TASKS_PATH)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST_PATH)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_REPORT_DIR)
+    parser.add_argument(
+        "--live-qdrant",
+        action="store_true",
+        help="Evaluate Score 1 with live Qdrant Layer-2 similarity enabled instead of offline mock store.",
+    )
     args = parser.parse_args()
 
     out = build_and_write_reports(
@@ -787,6 +808,7 @@ def main() -> int:
         optimizer_tasks_path=args.optimizer_tasks,
         manifest_path=args.manifest,
         output_dir=args.output_dir,
+        use_live_qdrant=args.live_qdrant,
     )
     three = out["report"]["three_score_evaluation"]
     h = three["gateway_security"]["baselines"]["ares_full_gateway"]

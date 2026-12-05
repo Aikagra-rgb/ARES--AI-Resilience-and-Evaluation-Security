@@ -62,5 +62,12 @@ public interface IAresApiClient
     Task<RedTeamTargetRunResponse> RunClientRedTeamAsync(RedTeamTargetRunRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<RedTeamCampaignSummary>> GetRedTeamCampaignsAsync(string? orgId, int limit, CancellationToken cancellationToken);
     Task<RedTeamTargetRunResponse?> GetRedTeamCampaignDetailAsync(string runId, CancellationToken cancellationToken);
+
+    // ── Attack Moderation Queue & Qdrant Threat Ingestion ────────────────────
+    Task<ModerationQueueStats> GetModerationStatsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<ModerationQueueItemDto>> GetModerationItemsAsync(string? status, int limit, CancellationToken cancellationToken);
+    Task<ModerationQueueItemDto> ApproveModerationItemAsync(string itemId, ModerationReviewRequest request, CancellationToken cancellationToken);
+    Task<ModerationQueueItemDto> RejectModerationItemAsync(string itemId, ModerationRejectRequest request, CancellationToken cancellationToken);
+    Task<Dictionary<string, System.Text.Json.JsonElement>> ExportModerationTrainingAsync(ModerationExportTrainingRequest request, CancellationToken cancellationToken);
 }
 

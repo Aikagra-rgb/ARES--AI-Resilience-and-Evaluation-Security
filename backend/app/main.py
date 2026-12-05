@@ -34,7 +34,7 @@ from app.schemas import (
     ArenaSubmissionCreate,
 )
 from app.security import PayloadCipher, payload_expiry
-from ares.api.dependencies import verify_api_key
+from ares.api.dependencies import require_admin, verify_api_key
 from ares.api.routes import (
     clients as ares_clients,
     corpus as ares_corpus,
@@ -185,7 +185,10 @@ app.include_router(ares_openai_proxy.router, dependencies=_auth)
 async def v1_stats():
     return await ares_stats.get_stats()
 
-@app.post("/api/v1/stats/retrain", tags=["stats"], dependencies=_auth)
+_admin_auth = [Depends(require_admin)]
+
+
+@app.post("/api/v1/stats/retrain", tags=["stats"], dependencies=_admin_auth)
 async def v1_stats_retrain():
     return await ares_stats.retrain_stats()
 
@@ -197,7 +200,7 @@ async def v1_search(req: ares_search.SearchRequest):
 async def v1_harden(req: ares_harden.HardenRequest):
     return await ares_harden.harden_prompt(req)
 
-@app.post("/api/v1/corpus", tags=["corpus"], dependencies=_auth)
+@app.post("/api/v1/corpus", tags=["corpus"], dependencies=_admin_auth)
 async def v1_corpus(req: ares_corpus.CorpusSaveRequest):
     return await ares_corpus.save_to_corpus(req)
 

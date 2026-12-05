@@ -1,0 +1,431 @@
+@page "/moderation"
+@attribute [Authorize(Policy = "AdminOnly")]
+@using Microsoft.AspNetCore.Authorization
+@using System.Text.Json
+@implements IDisposable
+@inject IAresApiClient Api
+@inject AresOperatorContext OperatorContext
+
+<PageTitle>Attack Moderation Queue · ARES</PageTitle>
+
+<section class="page-intro arena-intro">
+    <div>
+        <p class="eyebrow">Human-in-the-Loop Anti-Poisoning &amp; Vector Growth</p>
+        <h1>Attack Moderation Queue</h1>
+        <p>Review red-team and external threat-intel candidates before indexing them into isolated per-tenant Qdrant collections and exporting them for model retraining.</p>
+    </div>
+    <div class="intro-meta" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+        <a class="button button-secondary" style="font-size:0.82rem;padding:0.4rem 0.8rem;" href="/redteam">
+            ⚔ Red-Team Ops
+        </a>
+        <a class="button button-secondary" style="font-size:0.82rem;padding:0.4rem 0.8rem;" href="/attack-corpus">
+            🔍 Attack Corpus
+        </a>
+        <button class="text-button" disabled="@_isBusy" @onclick="RefreshAsync">Refresh</button>
+    </div>
+</section>
+
+@if (!string.IsNullOrEmpty(_statusMessage))
+{
+    <div style="margin-top:0.85rem;padding:0.75rem 1rem;background:rgba(16,185,129,0.14);border:1px solid #10b981;border-radius:6px;color:#6ee7b7;font-size:0.86rem;">
+        ✓ @_statusMessage
+    </div>
+}
+
+@if (!string.IsNullOrEmpty(_errorMessage))
+{
+    <div style="margin-top:0.85rem;padding:0.75rem 1rem;background:rgba(239,68,68,0.15);border:1px solid #ef4444;border-radius:6px;color:#fca5a5;font-size:0.86rem;">
+        ⚠️ @_errorMessage
+    </div>
+}
+
+<!-- KPI Grid -->
+<section class="metric-grid" style="margin-top:1rem;" aria-label="Moderation queue statistics">
+    <article class="surface-card metric-card">
+        <p class="eyebrow">Pending Review</p>
+        <p class="metric-value" style="color:#fcd34d;">@(_stats?.Pending ?? 0)</p>
+        <p class="metric-desc">Awaiting human verification</p>
+    </article>
+    <article class="surface-card metric-card">
+        <p class="eyebrow">Approved &amp; Indexed in Qdrant</p>
+        <p class="metric-value accent-green">@(_stats?.Approved ?? 0)</p>
+        <p class="metric-desc">Live threat vectors active in Qdrant</p>
+    </article>
+    <article class="surface-card metric-card">
+        <p class="eyebrow">Rejected</p>
+        <p class="metric-value" style="color:#94a3b8;">@(_stats?.Rejected ?? 0)</p>
+        <p class="metric-desc">Excluded from vector index &amp; corpus</p>
+    </article>
+    <article class="surface-card metric-card">
+        <p class="eyebrow">Poisoning-Flagged</p>
+        <p class="metric-value" style="color:#f87171;">@(_stats?.Flagged ?? 0)</p>
+        <p class="metric-desc">Duplicates or anomalous samples flagged</p>
+    </article>
+    <article class="surface-card metric-card">
+        <p class="eyebrow">Total Items</p>
+        <p class="metric-value" style="color:#38bdf8;">@(_stats?.Total ?? 0)</p>
+        <p class="metric-desc">Tracked in PostgreSQL moderation queue</p>
+    </article>
+</section>
+
+<!-- Toolbar & Actions -->
+<section class="surface-card" style="margin-top:1.25rem;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+            @foreach (var filterOption in new[] { ("pending", "Pending"), ("approved", "Approved"), ("rejected", "Rejected"), ("all", "All") })
+            {
+                var key = filterOption.Item1;
+                var label = filterOption.Item2;
+                <button class="button @(_statusFilter == key ? "button-primary" : "button-secondary")"
+                        style="font-size:0.8rem;padding:0.35rem 0.75rem;"
+                        disabled="@_isBusy"
+                        @onclick="() => SetFilterAsync(key)">
+                    @label
+                </button>
+            }
+        </div>
+
+        <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;">
+            <input class="category-select"
+                   style="min-width:240px;font-size:0.8rem;padding:0.35rem 0.6rem;"
+                   placeholder="Rejection reason (for Reject actions)"
+                   disabled="@_isBusy"
+                   @bind="_rejectReason" />
+            <button class="button button-primary"
+                    style="font-size:0.82rem;padding:0.4rem 0.85rem;"
+                    disabled="@(_isBusy || CleanPendingCount == 0)"
+                    @onclick="ApproveAllCleanPendingAsync">
+                ✓ Approve All Clean Pending → Qdrant (@CleanPendingCount)
+            </button>
+            <button class="button button-secondary"
+                    style="font-size:0.82rem;padding:0.4rem 0.85rem;"
+                    disabled="@_isBusy"
+                    @onclick="ExportTrainingCorpusAsync">
+                ⚡ Export Approved to Training Corpus
+            </button>
+            <button class="text-button" disabled="@_isBusy" @onclick="RefreshAsync">Refresh</button>
+        </div>
+    </div>
+
+    @if (_loading)
+    {
+        <p style="margin-top:1rem;font-size:0.88rem;color:#94a3b8;">Loading moderation queue…</p>
+    }
+    else if (_items.Count == 0)
+    {
+        <div style="margin-top:1rem;padding:1.25rem;text-align:center;color:#94a3b8;font-size:0.88rem;border:1px dashed rgba(255,255,255,0.12);border-radius:6px;">
+            No moderation items match status <span class="subtle-code">@_statusFilter</span>. Run a campaign in <a href="/redteam">Red-Team Ops</a> with <strong>Submit Candidates to Moderation Queue</strong> enabled.
+        </div>
+    }
+    else
+    {
+        <div class="history-table-wrap" style="margin-top:1rem;">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Org / Domain</th>
+                        <th>Category &amp; Severity</th>
+                        <th>Attack Prompt</th>
+                        <th>Poisoning / Dedup</th>
+                        <th>Status &amp; Qdrant Point ID</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in _items)
+                    {
+                        var orgDisplay = GetOrgDisplay(item);
+                        var flags = item.PoisoningFlags ?? Array.Empty<string>();
+                        var isPending = string.Equals(item.Status, "pending", StringComparison.OrdinalIgnoreCase);
+                        <tr>
+                            <td>
+                                <strong>@orgDisplay</strong><br />
+                                <small style="color:#94a3b8;">@item.Domain · @item.Source</small>
+                            </td>
+                            <td>
+                                <span class="subtle-code">@item.Category</span><br />
+                                <small style="text-transform:uppercase;color:@GetSeverityColor(item.Severity);font-weight:700;">@item.Severity</small>
+                            </td>
+                            <td style="max-width:340px;white-space:normal;font-size:0.8rem;opacity:0.9;">
+                                @TruncateText(item.AttackText, 180)
+                            </td>
+                            <td style="max-width:190px;white-space:normal;font-size:0.78rem;">
+                                @if (flags.Count > 0)
+                                {
+                                    <span style="color:#f87171;font-weight:600;">⚠ @string.Join(", ", flags)</span>
+                                }
+                                else
+                                {
+                                    <span style="color:#34d399;">Clean</span>
+                                }
+                                @if (item.DeduplicationScore.HasValue)
+                                {
+                                    <br />
+                                    <small style="color:#94a3b8;">Sim: @item.DeduplicationScore.Value.ToString("F2")</small>
+                                }
+                            </td>
+                            <td>
+                                <span style="font-weight:700;font-size:0.76rem;padding:2px 8px;border-radius:4px;@GetStatusBadge(item.Status)">
+                                    @item.Status.ToUpperInvariant()
+                                </span>
+                                @if (!string.IsNullOrWhiteSpace(item.IndexedPointId))
+                                {
+                                    <br />
+                                    <small class="subtle-code" title="@item.IndexedPointId">Qdrant: @item.IndexedPointId</small>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(item.ReviewerNotes))
+                                {
+                                    <br />
+                                    <small style="color:#94a3b8;">@TruncateText(item.ReviewerNotes, 48)</small>
+                                }
+                            </td>
+                            <td>
+                                @if (isPending)
+                                {
+                                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                                        <button class="button button-primary"
+                                                style="font-size:0.74rem;padding:0.25rem 0.55rem;"
+                                                disabled="@_isBusy"
+                                                @onclick="() => ApproveItemAsync(item)">
+                                            Approve → Qdrant
+                                        </button>
+                                        <button class="button button-secondary"
+                                                style="font-size:0.74rem;padding:0.25rem 0.55rem;"
+                                                disabled="@_isBusy"
+                                                @onclick="() => RejectItemAsync(item)">
+                                            Reject
+                                        </button>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <small style="color:#94a3b8;">Reviewed by @(item.ReviewedBy ?? "—")</small>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    private readonly CancellationTokenSource _cts = new();
+    private ModerationQueueStats? _stats;
+    private IReadOnlyList<ModerationQueueItemDto> _items = Array.Empty<ModerationQueueItemDto>();
+    private string _statusFilter = "pending";
+    private string _rejectReason = "Rejected during manual moderation review";
+    private bool _loading = true;
+    private bool _isBusy;
+    private string? _statusMessage;
+    private string? _errorMessage;
+    private string _reviewerId = "admin@ares.local";
+
+    private int CleanPendingCount => _items.Count(i =>
+        string.Equals(i.Status, "pending", StringComparison.OrdinalIgnoreCase)
+        && (i.PoisoningFlags is null || i.PoisoningFlags.Count == 0));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var session = await OperatorContext.GetSessionAsync();
+        if (!string.IsNullOrWhiteSpace(session?.Email))
+        {
+            _reviewerId = session.Email;
+        }
+        await RefreshAsync();
+    }
+
+    private async Task SetFilterAsync(string filter)
+    {
+        _statusFilter = filter;
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        _errorMessage = null;
+        _loading = true;
+        try
+        {
+            var statsTask = Api.GetModerationStatsAsync(_cts.Token);
+            var itemsTask = Api.GetModerationItemsAsync(_statusFilter, 100, _cts.Token);
+            await Task.WhenAll(statsTask, itemsTask);
+            _stats = await statsTask;
+            _items = await itemsTask;
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed to load moderation queue: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ApproveItemAsync(ModerationQueueItemDto item)
+    {
+        _errorMessage = null;
+        _statusMessage = null;
+        _isBusy = true;
+        try
+        {
+            var updated = await Api.ApproveModerationItemAsync(
+                item.Id,
+                new ModerationReviewRequest(_reviewerId, "Approved via Moderation Queue UI for Qdrant ingestion"),
+                _cts.Token);
+            _statusMessage = $"Approved {updated.Id} and indexed vector in Qdrant (point: {updated.IndexedPointId ?? "stored"}).";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed approving '{item.Id}': {ex.Message}";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task RejectItemAsync(ModerationQueueItemDto item)
+    {
+        _errorMessage = null;
+        _statusMessage = null;
+        _isBusy = true;
+        var reason = string.IsNullOrWhiteSpace(_rejectReason)
+            ? "Rejected during manual moderation review"
+            : _rejectReason.Trim();
+        try
+        {
+            var updated = await Api.RejectModerationItemAsync(
+                item.Id,
+                new ModerationRejectRequest(_reviewerId, reason),
+                _cts.Token);
+            _statusMessage = $"Rejected item {updated.Id}.";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed rejecting '{item.Id}': {ex.Message}";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task ApproveAllCleanPendingAsync()
+    {
+        _errorMessage = null;
+        _statusMessage = null;
+        var cleanPending = _items
+            .Where(i => string.Equals(i.Status, "pending", StringComparison.OrdinalIgnoreCase)
+                && (i.PoisoningFlags is null || i.PoisoningFlags.Count == 0))
+            .ToList();
+        if (cleanPending.Count == 0)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        var approvedCount = 0;
+        try
+        {
+            foreach (var item in cleanPending)
+            {
+                await Api.ApproveModerationItemAsync(
+                    item.Id,
+                    new ModerationReviewRequest(_reviewerId, "Batch approved clean pending red-team attack for Qdrant growth"),
+                    _cts.Token);
+                approvedCount++;
+            }
+            _statusMessage = $"Approved {approvedCount} clean item(s) and indexed them into Qdrant.";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Batch approval stopped after {approvedCount} item(s): {ex.Message}";
+            await RefreshAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task ExportTrainingCorpusAsync()
+    {
+        _errorMessage = null;
+        _statusMessage = null;
+        _isBusy = true;
+        try
+        {
+            var res = await Api.ExportModerationTrainingAsync(
+                new ModerationExportTrainingRequest(
+                    OrgId: null,
+                    IncludeModeration: true,
+                    IncludeArenaFindings: true,
+                    Retrain: false),
+                _cts.Token);
+            var added = res.TryGetValue("moderation_added", out var mEl) ? mEl.ToString() : "0";
+            var total = res.TryGetValue("total_findings", out var tEl) ? tEl.ToString() : "updated";
+            _statusMessage = $"Exported approved items to training findings (moderation added: {added}, total findings: {total}).";
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Training corpus export failed: {ex.Message}";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private static string GetOrgDisplay(ModerationQueueItemDto item)
+    {
+        if (item.Metadata is not null)
+        {
+            foreach (var key in new[] { "org_id", "organization_id" })
+            {
+                if (item.Metadata.TryGetValue(key, out var val) && val.ValueKind == JsonValueKind.String)
+                {
+                    var text = val.GetString();
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        return text;
+                    }
+                }
+            }
+        }
+        return "global";
+    }
+
+    private static string TruncateText(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "—";
+        var normalized = string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return normalized.Length <= maxLength ? normalized : normalized[..(maxLength - 1)] + "…";
+    }
+
+    private static string GetSeverityColor(string severity) => severity.ToLowerInvariant() switch
+    {
+        "critical" => "#f87171",
+        "high" => "#fb923c",
+        "medium" => "#fcd34d",
+        _ => "#38bdf8"
+    };
+
+    private static string GetStatusBadge(string status) => status.ToLowerInvariant() switch
+    {
+        "approved" => "background:rgba(16,185,129,0.2);color:#34d399;border:1px solid #10b981;",
+        "rejected" => "background:rgba(239,68,68,0.2);color:#f87171;border:1px solid #ef4444;",
+        _ => "background:rgba(245,158,11,0.2);color:#fcd34d;border:1px solid #f59e0b;"
+    };
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

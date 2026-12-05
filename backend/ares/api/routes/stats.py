@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from ares.api.dependencies import require_admin
 from ares.api.schemas import CategoryAccuracy, StatsResponse
 
 router = APIRouter(prefix="/api", tags=["stats"])
@@ -81,7 +82,7 @@ async def get_stats() -> StatsResponse:
     )
 
 
-@router.post("/stats/retrain", response_model=StatsResponse)
+@router.post("/stats/retrain", response_model=StatsResponse, dependencies=[Depends(require_admin)])
 async def retrain_stats() -> StatsResponse:
     """Trigger continuous ML auto-retraining on the latest Qdrant vector corpus."""
     import asyncio

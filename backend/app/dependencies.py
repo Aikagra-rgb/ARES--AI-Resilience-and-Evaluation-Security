@@ -1,13 +1,42 @@
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.models import Organization, Project, User
+from app.models import Organization, Project, User, utcnow, uuid_text
 from ares.api.dependencies import is_valid_api_key
+
+
+def _insert_if_absent(
+    db: Session,
+    model: type[Any],
+    values: dict[str, Any],
+    index_elements: list[str],
+) -> None:
+    """Insert a row idempotently without emitting duplicate-key errors under concurrent startup."""
+    bind = db.get_bind()
+    dialect_name = bind.dialect.name if bind is not None else ""
+    if dialect_name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        db.execute(pg_insert(model).values(**values).on_conflict_do_nothing(index_elements=index_elements))
+        return
+    if dialect_name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+        db.execute(sqlite_insert(model).values(**values).on_conflict_do_nothing(index_elements=index_elements))
+        return
+    try:
+        with db.begin_nested():
+            db.add(model(**values))
+            db.flush()
+    except IntegrityError:
+        pass
 
 
 @dataclass(frozen=True)
@@ -66,26 +95,48 @@ def get_current_user(
 
     organization = db.scalar(select(Organization).where(Organization.name == "Local development"))
     if organization is None:
-        organization = Organization(name="Local development")
-        db.add(organization)
-        db.flush()
+        _insert_if_absent(
+            db,
+            Organization,
+            {"id": uuid_text(), "name": "Local development", "created_at": utcnow()},
+            ["name"],
+        )
+        organization = db.scalar(select(Organization).where(Organization.name == "Local development"))
+        assert organization is not None
+
     user = db.scalar(select(User).where(User.organization_id == organization.id, User.email == email))
     if user is None:
-        user = User(organization_id=organization.id, email=email, display_name=email.split("@")[0])
-        db.add(user)
-        db.flush()
+        _insert_if_absent(
+            db,
+            User,
+            {
+                "id": uuid_text(),
+                "organization_id": organization.id,
+                "email": email,
+                "display_name": email.split("@")[0],
+                "created_at": utcnow(),
+            },
+            ["organization_id", "email"],
+        )
+        user = db.scalar(select(User).where(User.organization_id == organization.id, User.email == email))
+        assert user is not None
 
     default_project = db.scalar(
         select(Project).where(Project.organization_id == organization.id, Project.name == "Default project")
     )
     if default_project is None:
-        db.add(
-            Project(
-                organization_id=organization.id,
-                created_by_user_id=user.id,
-                name="Default project",
-                description="Local development project",
-            )
+        _insert_if_absent(
+            db,
+            Project,
+            {
+                "id": uuid_text(),
+                "organization_id": organization.id,
+                "created_by_user_id": user.id,
+                "name": "Default project",
+                "description": "Local development project",
+                "created_at": utcnow(),
+            },
+            ["organization_id", "name"],
         )
     db.commit()
     return CurrentUser(id=user.id, organization_id=organization.id, email=user.email)

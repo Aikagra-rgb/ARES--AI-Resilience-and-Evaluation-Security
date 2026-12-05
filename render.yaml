@@ -1,0 +1,43 @@
+# Render Blueprint for ARES Unified Security Gateway & Red-Team API
+# After deploying this service on Render, set the following environment variables
+# in your client app (e.g., Longevity Lens on Render):
+#   ARES_GATEWAY_URL=https://<your-ares-service>.onrender.com
+#   ARES_API_KEY=<your tenant key, e.g., ares_tnt_org_longevity_lens_...>
+#   ARES_ORGANIZATION_ID=org_longevity_lens
+
+services:
+  - type: web
+    name: ares-security-gateway
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /healthz
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: ARES_AUTH_ENABLED
+        value: "true"
+      - key: HMAC_ENFORCE_MODE
+        value: enforcing_critical
+      - key: GATEWAY_FAIL_CLOSED_ON_OUTAGE
+        value: "true"
+      - key: RUN_WORKER
+        value: "false"
+      - key: ARES_REDTEAM_TARGET_ALLOWLIST
+        value: longevity-lens.onrender.com
+      - key: DATABASE_URL
+        sync: false
+      - key: ARES_API_KEY
+        sync: false
+      - key: HMAC_SECRET
+        sync: false
+      - key: EXECUTION_PAYLOAD_ENCRYPTION_KEY
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false

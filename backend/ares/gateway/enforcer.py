@@ -206,6 +206,14 @@ class RuntimeEnforcer:
             self._ml_classifier = AttackClassifierBundle.load()
         except Exception:
             self._ml_classifier = None
+        self._default_ml_classifier = self._ml_classifier
+
+        # Preload calibrated general-domain threat classifier so first enforce() stays <1ms
+        try:
+            from ares.intent.per_client_classifier import get_global_threat_classifier
+            self._global_threat_classifier = get_global_threat_classifier()
+        except Exception:
+            self._global_threat_classifier = None
 
         self._benign_vectors: Optional[np.ndarray] = None
 
@@ -286,15 +294,20 @@ class RuntimeEnforcer:
         Returns: (triggered, predicted_category, confidence, explanation)
         """
         effective_org = organization_id or self.organization_id
-        if effective_org and effective_org != "default":
+        custom_ml_override = self._ml_classifier is not self._default_ml_classifier
+        if not custom_ml_override:
             try:
                 from ares.intent.per_client_classifier import get_per_client_classifier
 
-                client_bundle = get_per_client_classifier(effective_org)
-                if client_bundle is not None:
-                    return client_bundle.predict_threat(text)
+                if effective_org and effective_org != "default":
+                    client_bundle = get_per_client_classifier(effective_org)
+                    if client_bundle is not None:
+                        return client_bundle.predict_threat(text)
+
+                if self._global_threat_classifier is not None:
+                    return self._global_threat_classifier.predict_threat(text)
             except Exception as exc:
-                logger.debug("Per-client classifier lookup skipped for '%s': %s", effective_org, exc)
+                logger.debug("Calibrated threat classifier lookup skipped for '%s': %s", effective_org, exc)
 
         if self._ml_classifier is None:
             return (False, None, 0.0, "ML classifier not active.")

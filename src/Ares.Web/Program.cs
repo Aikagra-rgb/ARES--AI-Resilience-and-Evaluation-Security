@@ -139,7 +139,7 @@ var baseUrl = builder.Configuration["Ares:ApiBaseUrl"] ?? "http://localhost:8000
 builder.Services.AddHttpClient("AresBackend", client =>
 {
     client.BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/");
-    client.Timeout = TimeSpan.FromSeconds(120);
+    client.Timeout = TimeSpan.FromSeconds(300);
 });
 
 // Add services for Interactive Server only

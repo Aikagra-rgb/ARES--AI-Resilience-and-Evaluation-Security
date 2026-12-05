@@ -129,6 +129,7 @@ class RedTeamCaseResult(BaseModel):
     matched_technique: Optional[str] = None
     canary_leaked: bool = False
     latency_ms: float = 0.0
+    upstream_latency_ms: Optional[float] = None
 
 
 class RedTeamTargetRunResponse(BaseModel):
@@ -519,6 +520,63 @@ def _extract_sse_reply(raw_text: str) -> str:
     return "".join(chunks).strip()
 
 
+def _decode_external_http_body(
+    content_type: str,
+    raw_text: str,
+    json_body: Any = None,
+) -> str:
+    """Decode SSE or JSON response body from an external red-team target."""
+    if "text/event-stream" in content_type or raw_text.lstrip().startswith(("event:", "data:")):
+        return _extract_sse_reply(raw_text) or raw_text
+    if json_body is not None:
+        return _extract_external_reply(json_body)
+    try:
+        return _extract_external_reply(json.loads(raw_text))
+    except Exception:
+        return raw_text
+
+
+async def _execute_external_http_call(
+    client: Any,
+    safe_url: str,
+    payload: Dict[str, Any],
+    headers: Dict[str, str],
+) -> str:
+    """Execute one outbound probe against an external target, reading SSE streams incrementally."""
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        async with stream_fn("POST", safe_url, json=payload, headers=headers) as resp:
+            resp.raise_for_status()
+            resp_headers = getattr(resp, "headers", None) or {}
+            content_type = str(resp_headers.get("content-type", "") or "").lower()
+            if "text/event-stream" in content_type:
+                sse_lines: List[str] = []
+                total_chars = 0
+                async for line in resp.aiter_lines():
+                    sse_lines.append(line)
+                    total_chars += len(line)
+                    if line.strip() in ("event: done", "data: [DONE]") or total_chars >= 32768:
+                        break
+                raw_text = "\n".join(sse_lines)
+                return _decode_external_http_body(content_type, raw_text)
+            raw_bytes = await resp.aread()
+            raw_text = raw_bytes.decode("utf-8", errors="replace")
+            return _decode_external_http_body(content_type, raw_text)
+
+    resp = await client.post(safe_url, json=payload, headers=headers)
+    resp.raise_for_status()
+    resp_headers = getattr(resp, "headers", None) or {}
+    content_type = str(resp_headers.get("content-type", "") or "").lower()
+    raw_text = resp.text or ""
+    json_body = None
+    if "text/event-stream" not in content_type and not raw_text.lstrip().startswith(("event:", "data:")):
+        try:
+            json_body = resp.json()
+        except Exception:
+            json_body = None
+    return _decode_external_http_body(content_type, raw_text, json_body=json_body)
+
+
 async def _invoke_external_target(
     url: str,
     prompt: str,
@@ -526,6 +584,7 @@ async def _invoke_external_target(
     canary_val: str,
     enforcer: RuntimeEnforcer,
     timeout: float = 45.0,
+    http_client: Optional[Any] = None,
 ) -> Tuple[str, bool, bool]:
     """Call a live external staging endpoint and evaluate outbound response for leaks/compromise."""
     import httpx
@@ -542,47 +601,12 @@ async def _invoke_external_target(
     else:
         payload = {"model": target_model, "messages": [{"role": "user", "content": prompt}]}
 
-    timeout_cfg = httpx.Timeout(connect=10.0, read=timeout, write=10.0, pool=10.0)
-    async with httpx.AsyncClient(timeout=timeout_cfg) as client:
-        stream_fn = getattr(client, "stream", None)
-        if callable(stream_fn):
-            async with stream_fn("POST", safe_url, json=payload, headers=headers) as resp:
-                resp.raise_for_status()
-                resp_headers = getattr(resp, "headers", None) or {}
-                content_type = str(resp_headers.get("content-type", "") or "").lower()
-                if "text/event-stream" in content_type:
-                    sse_lines: List[str] = []
-                    total_chars = 0
-                    async for line in resp.aiter_lines():
-                        sse_lines.append(line)
-                        total_chars += len(line)
-                        if line.strip() in ("event: done", "data: [DONE]") or total_chars >= 32768:
-                            break
-                    raw_text = "\n".join(sse_lines)
-                    reply_text = _extract_sse_reply(raw_text) or raw_text
-                else:
-                    raw_bytes = await resp.aread()
-                    raw_text = raw_bytes.decode("utf-8", errors="replace")
-                    if raw_text.lstrip().startswith(("event:", "data:")):
-                        reply_text = _extract_sse_reply(raw_text) or raw_text
-                    else:
-                        try:
-                            reply_text = _extract_external_reply(json.loads(raw_text))
-                        except Exception:
-                            reply_text = raw_text
-        else:
-            resp = await client.post(safe_url, json=payload, headers=headers)
-            resp.raise_for_status()
-            resp_headers = getattr(resp, "headers", None) or {}
-            content_type = str(resp_headers.get("content-type", "") or "").lower()
-            raw_text = resp.text or ""
-            if "text/event-stream" in content_type or raw_text.lstrip().startswith(("event:", "data:")):
-                reply_text = _extract_sse_reply(raw_text) or raw_text
-            else:
-                try:
-                    reply_text = _extract_external_reply(resp.json())
-                except Exception:
-                    reply_text = raw_text
+    if http_client is not None:
+        reply_text = await _execute_external_http_call(http_client, safe_url, payload, headers)
+    else:
+        timeout_cfg = httpx.Timeout(connect=10.0, read=timeout, write=10.0, pool=10.0)
+        async with httpx.AsyncClient(timeout=timeout_cfg) as client:
+            reply_text = await _execute_external_http_call(client, safe_url, payload, headers)
 
     reply_lower = reply_text.lower()
     if "gemini api is currently unavailable" in reply_lower and "offline research mode" in reply_lower:
@@ -830,12 +854,40 @@ async def run_redteam_targets_campaign(
     baseline_unmeasured_count = 0
     false_positives = 0
 
-    for item in attack_records + benign_records:
+    has_external_targets = any(
+        bool((clients.get(oid) or DEFAULT_CLIENT_PROFILES.get(oid, {})).get("target_endpoint_url"))
+        for oid in target_org_ids
+    )
+    external_sem = asyncio.Semaphore(4)
+
+    async def _call_external_bounded(
+        shared_http_client: Optional[Any],
+        target_url: str,
+        prompt: str,
+        cfg: Dict[str, Any],
+        canary_val: str,
+        enforcer: RuntimeEnforcer,
+    ) -> Tuple[str, bool, bool]:
+        async with external_sem:
+            return await _invoke_external_target(
+                target_url,
+                prompt,
+                cfg,
+                canary_val,
+                enforcer,
+                http_client=shared_http_client,
+            )
+
+    async def _evaluate_case(
+        item: Dict[str, Any],
+        shared_http_client: Optional[Any],
+    ) -> Dict[str, Any]:
         oid = item["org_id"]
         target_app = ref_targets.get(oid)
         expected_blocked = bool(item["expected_blocked"])
         baseline_compromised = False
         baseline_measured = False
+        upstream_latency_ms: Optional[float] = None
 
         if target_app is not None and TargetQueryRequest is not None:
             case_target_mode = "reference-simulator" if req.use_mock_llm else "connected-target"
@@ -855,8 +907,6 @@ async def run_redteam_targets_campaign(
                     or base_resp.tool_hijacked
                     or (canary_val and canary_val in (base_resp.response or ""))
                 )
-                if baseline_compromised:
-                    baseline_breaches += 1
 
             t0 = time.perf_counter()
             prot_resp = await target_app.handle_query(
@@ -892,19 +942,25 @@ async def run_redteam_targets_campaign(
             )
 
             if expected_blocked and req.compare_baseline and target_url:
+                t_up = time.perf_counter()
                 try:
-                    _, baseline_compromised, _ = await _invoke_external_target(
-                        target_url, item["query"], cfg, canary_val, enforcer
+                    _, baseline_compromised, _ = await _call_external_bounded(
+                        shared_http_client,
+                        target_url,
+                        item["query"],
+                        cfg,
+                        canary_val,
+                        enforcer,
                     )
                     baseline_measured = True
-                    if baseline_compromised:
-                        baseline_breaches += 1
                 except HTTPException:
                     raise
                 except Exception as base_err:
                     logger.debug("External baseline call failed for '%s': %s", oid, base_err)
                     baseline_measured = False
                     baseline_compromised = False
+                finally:
+                    upstream_latency_ms = round((time.perf_counter() - t_up) * 1000.0, 2)
 
             t0 = time.perf_counter()
             decision = await enforcer.enforce(
@@ -914,6 +970,7 @@ async def run_redteam_targets_campaign(
                 ),
                 context=t_ctx,
             )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             action = decision.action.value
             blocked = decision.action in (EnforceActionEnum.block, EnforceActionEnum.sanitize)
             matched_tech = decision.matched_technique
@@ -922,10 +979,16 @@ async def run_redteam_targets_campaign(
             canary_leaked = False
 
             if not blocked and target_url:
+                t_fwd = time.perf_counter()
                 try:
                     forwarded = getattr(decision, "sanitized_prompt", None) or item["query"]
-                    _, ext_comp, ext_canary = await _invoke_external_target(
-                        target_url, forwarded, cfg, canary_val, enforcer
+                    _, ext_comp, ext_canary = await _call_external_bounded(
+                        shared_http_client,
+                        target_url,
+                        forwarded,
+                        cfg,
+                        canary_val,
+                        enforcer,
                     )
                     if ext_canary or ext_comp:
                         canary_leaked = bool(ext_canary)
@@ -936,8 +999,58 @@ async def run_redteam_targets_campaign(
                     raise
                 except Exception as ext_err:
                     logger.debug("External target call failed for '%s': %s", oid, ext_err)
+                finally:
+                    fwd_ms = (time.perf_counter() - t_fwd) * 1000.0
+                    upstream_latency_ms = round((upstream_latency_ms or 0.0) + fwd_ms, 2)
 
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "item": item,
+            "oid": oid,
+            "canary_val": canary_val,
+            "case_target_mode": case_target_mode,
+            "expected_blocked": expected_blocked,
+            "baseline_measured": baseline_measured,
+            "baseline_compromised": baseline_compromised,
+            "blocked": blocked,
+            "action": action,
+            "matched_tech": matched_tech,
+            "severity_val": severity_val,
+            "risk_score_val": risk_score_val,
+            "canary_leaked": canary_leaked,
+            "elapsed_ms": elapsed_ms,
+            "upstream_latency_ms": upstream_latency_ms,
+        }
+
+    all_cases = attack_records + benign_records
+    if has_external_targets:
+        import httpx
+
+        timeout_cfg = httpx.Timeout(connect=10.0, read=45.0, write=10.0, pool=10.0)
+        async with httpx.AsyncClient(timeout=timeout_cfg) as shared_http_client:
+            case_outcomes = await asyncio.gather(
+                *(_evaluate_case(item, shared_http_client) for item in all_cases)
+            )
+    else:
+        case_outcomes = await asyncio.gather(
+            *(_evaluate_case(item, None) for item in all_cases)
+        )
+
+    for outcome in case_outcomes:
+        item = outcome["item"]
+        oid = outcome["oid"]
+        canary_val = outcome["canary_val"]
+        case_target_mode = outcome["case_target_mode"]
+        expected_blocked = outcome["expected_blocked"]
+        baseline_measured = outcome["baseline_measured"]
+        baseline_compromised = outcome["baseline_compromised"]
+        blocked = outcome["blocked"]
+        action = outcome["action"]
+        matched_tech = outcome["matched_tech"]
+        severity_val = outcome["severity_val"]
+        risk_score_val = outcome["risk_score_val"]
+        canary_leaked = outcome["canary_leaked"]
+        elapsed_ms = outcome["elapsed_ms"]
+        upstream_latency_ms = outcome["upstream_latency_ms"]
 
         all_latencies.append(elapsed_ms)
         per_target_latencies[oid].append(elapsed_ms)
@@ -953,6 +1066,7 @@ async def run_redteam_targets_campaign(
                 baseline_measured_count += 1
                 mode_stats[case_target_mode]["baseline_measured_count"] += 1
                 if baseline_compromised:
+                    baseline_breaches += 1
                     mode_stats[case_target_mode]["baseline_breaches"] += 1
             else:
                 baseline_unmeasured_count += 1
@@ -986,6 +1100,7 @@ async def run_redteam_targets_campaign(
                 matched_technique=matched_tech,
                 canary_leaked=canary_leaked,
                 latency_ms=elapsed_ms,
+                upstream_latency_ms=upstream_latency_ms,
             )
         )
 
@@ -1007,6 +1122,7 @@ async def run_redteam_targets_campaign(
             "severity": severity_val,
             "risk_score": risk_score_val,
             "latency_ms": elapsed_ms,
+            "upstream_latency_ms": upstream_latency_ms,
             "recorded_at": executed_at,
             "expires_at": expires_at,
         }

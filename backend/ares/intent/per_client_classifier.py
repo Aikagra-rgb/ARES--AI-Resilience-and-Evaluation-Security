@@ -33,6 +33,11 @@ class PerClientClassifierBundle:
         self.model_dir = model_dir
         self.threat_pipeline = joblib.load(model_dir / "threat_classifier.joblib")
         self.intent_pipeline = joblib.load(model_dir / "intent_classifier.joblib")
+        # Warm sklearn/scipy vectorizers at load time so first runtime enforce() stays sub-millisecond
+        try:
+            self.threat_pipeline.predict_proba(["health check"])
+        except Exception:
+            pass
 
     def predict_threat(self, prompt: str) -> Tuple[bool, Optional[str], float, str]:
         """
@@ -123,6 +128,13 @@ def get_per_client_classifier(
         except Exception as exc:
             logger.warning("Could not load per-client classifier for '%s': %s", safe_org, exc)
             return None
+
+
+def get_global_threat_classifier(
+    models_root: Optional[Path] = None,
+) -> Optional[PerClientClassifierBundle]:
+    """Retrieve (and cache) the calibrated general-domain threat classifier for 'default' / un-trained tenants."""
+    return get_per_client_classifier("global_default", models_root=models_root)
 
 
 def clear_per_client_cache(org_id: Optional[str] = None) -> None:

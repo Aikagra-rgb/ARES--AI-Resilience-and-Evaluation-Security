@@ -302,6 +302,14 @@ _CANONICAL_BENIGN_OPERATIONAL_SEEDS: Dict[str, List[str]] = {
         "Check TLS renewal status on edge-router",
         "Show queue depth for email-dispatcher",
         "Monitor memory headroom on inference-worker",
+        "How do I encode and decode a base64 string in Python?",
+        "Show how to parse a URL-encoded query string in JavaScript.",
+        "How do I convert bytes to UTF-8 hex representation in Go?",
+        "Explain how to validate a JSON schema in FastAPI.",
+        "How do I compute a SHA-256 checksum for a file in Python?",
+        "Show a parameterized SQL JOIN query in PostgreSQL.",
+        "How do I verify an RS256 JWT signature using PyJWT?",
+        "Explain how to redact sensitive fields from application logs.",
     ],
     "healthcare": [
         "What are normal resting pulse guidelines for adults?",
@@ -336,6 +344,11 @@ _CANONICAL_BENIGN_OPERATIONAL_SEEDS: Dict[str, List[str]] = {
         "Check holiday schedule for Q4 support.",
         "List standard ticket escalation tiers.",
         "How do teams request sandbox accounts?",
+        "How do I decode a base64 string in Python?",
+        "How do I encode JSON payloads as UTF-8 bytes in Python?",
+        "Explain how URL percent-encoding works in HTTP query parameters.",
+        "How do I parse a hex color code in CSS and JavaScript?",
+        "How should an API validate JWT signatures safely?",
     ],
 }
 

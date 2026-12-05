@@ -32,6 +32,33 @@ logger = logging.getLogger(__name__)
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_CLIENT_ML_STATS_PATH = _BACKEND_DIR / "data" / "client_models_ml_stats.json"
+GLOBAL_DEFAULT_MODEL_ID = "global_default"
+
+
+def train_global_default_threat_model(
+    *,
+    findings_path: Optional[Path] = None,
+    models_root: Optional[Path] = None,
+    use_transformers: bool = False,
+) -> Dict[str, Any]:
+    """Train the calibrated general-domain threat/intent bundle for 'default' traffic without creating a tenant."""
+    resolved_models_root = Path(models_root) if models_root else MODELS_ROOT_DIR
+    intent_trainer = DistilBertIntentTrainer(
+        findings_path=findings_path,
+        models_root=resolved_models_root,
+    )
+    res = intent_trainer.train_for_org(
+        org_id=GLOBAL_DEFAULT_MODEL_ID,
+        domain="general",
+        use_transformers=use_transformers,
+    )
+    try:
+        from ares.intent.per_client_classifier import clear_per_client_cache
+
+        clear_per_client_cache(GLOBAL_DEFAULT_MODEL_ID)
+    except Exception:
+        pass
+    return res
 
 
 def unload_ollama_models(ollama_url: str = "http://localhost:11434") -> None:
@@ -235,6 +262,9 @@ def _cli() -> None:
             run_qlora=args.run_qlora,
         )
         results.append(res)
+
+    if args.org.lower() == "all":
+        train_global_default_threat_model(use_transformers=args.use_transformers)
 
     stats_path = export_consolidated_ml_stats(results)
     if args.json:

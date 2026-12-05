@@ -463,5 +463,47 @@ public sealed record RedTeamCampaignSummary(
     int BaselineUnmeasuredCount = 0,
     int ModerationCandidatesSubmitted = 0);
 
+// ── Moderation Queue & Threat Vector Upsert DTOs ─────────────────────────────
+public sealed record ModerationQueueStats(
+    int Total,
+    int Pending,
+    int Approved,
+    int Rejected,
+    int Flagged);
+
+public sealed record ModerationQueueItemDto(
+    string Id,
+    string AttackText,
+    string Category,
+    string Severity,
+    string Source,
+    string Status,
+    string Domain,
+    string TargetPromptHash,
+    Dictionary<string, System.Text.Json.JsonElement>? Metadata = null,
+    string? SubmittedBy = null,
+    string? SubmittedAt = null,
+    string? ReviewedBy = null,
+    string? ReviewedAt = null,
+    string? ReviewerNotes = null,
+    double? DeduplicationScore = null,
+    string? DuplicateOfId = null,
+    IReadOnlyList<string>? PoisoningFlags = null,
+    string? IndexedPointId = null);
+
+public sealed record ModerationReviewRequest(
+    string ReviewerId,
+    string? Notes = null);
+
+public sealed record ModerationRejectRequest(
+    string ReviewerId,
+    string Reason);
+
+public sealed record ModerationExportTrainingRequest(
+    string? OrgId = null,
+    bool IncludeModeration = true,
+    bool IncludeArenaFindings = true,
+    bool Retrain = false);
+
 
 

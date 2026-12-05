@@ -395,6 +395,53 @@ public sealed class FastApiAresApiClient : IAresApiClient
         }
     }
 
+    public Task<ModerationQueueStats> GetModerationStatsAsync(CancellationToken cancellationToken) =>
+        SendLiveAsync<ModerationQueueStats>(HttpMethod.Get, ["api/moderation/stats"], null, cancellationToken);
+
+    public Task<IReadOnlyList<ModerationQueueItemDto>> GetModerationItemsAsync(
+        string? status,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var query = string.IsNullOrWhiteSpace(status) || string.Equals(status, "all", StringComparison.OrdinalIgnoreCase)
+            ? $"limit={limit}"
+            : $"status={Uri.EscapeDataString(status)}&limit={limit}";
+        return SendLiveAsync<IReadOnlyList<ModerationQueueItemDto>>(
+            HttpMethod.Get,
+            [$"api/moderation/items?{query}"],
+            null,
+            cancellationToken);
+    }
+
+    public Task<ModerationQueueItemDto> ApproveModerationItemAsync(
+        string itemId,
+        ModerationReviewRequest request,
+        CancellationToken cancellationToken) =>
+        SendLiveAsync<ModerationQueueItemDto>(
+            HttpMethod.Post,
+            [$"api/moderation/items/{Uri.EscapeDataString(itemId)}/approve"],
+            request,
+            cancellationToken);
+
+    public Task<ModerationQueueItemDto> RejectModerationItemAsync(
+        string itemId,
+        ModerationRejectRequest request,
+        CancellationToken cancellationToken) =>
+        SendLiveAsync<ModerationQueueItemDto>(
+            HttpMethod.Post,
+            [$"api/moderation/items/{Uri.EscapeDataString(itemId)}/reject"],
+            request,
+            cancellationToken);
+
+    public Task<Dictionary<string, JsonElement>> ExportModerationTrainingAsync(
+        ModerationExportTrainingRequest request,
+        CancellationToken cancellationToken) =>
+        SendLiveAsync<Dictionary<string, JsonElement>>(
+            HttpMethod.Post,
+            ["api/moderation/export-training"],
+            request,
+            cancellationToken);
+
 
     /// <summary>
     /// Calls the first route that exists (alternates are only tried on HTTP 404) and throws a

@@ -14,6 +14,7 @@
         <nav class="primary-nav">
             <NavLink href="/" Match="NavLinkMatch.All"><b>Overview</b><i>Acropolis</i></NavLink>
             <NavLink href="/redteam"><b>Red-Team Ops</b><i>Ares Lab</i></NavLink>
+            <NavLink href="/moderation"><b>Moderation Queue</b><i>Areopagus</i></NavLink>
             <NavLink href="/arena"><b>ARES Arena</b><i>Palaestra</i></NavLink>
             <NavLink href="/attack-corpus"><b>Attack Corpus</b><i>Armory</i></NavLink>
             <NavLink href="/runtime-incidents"><b>Runtime Incidents</b><i>Oracle</i></NavLink>
@@ -86,6 +87,7 @@
     {
         var u when u.Contains("login", StringComparison.OrdinalIgnoreCase) => "Operator Sign-In",
         var u when u.Contains("redteam", StringComparison.OrdinalIgnoreCase) => "Red-Team Operations",
+        var u when u.Contains("moderation", StringComparison.OrdinalIgnoreCase) => "Moderation Queue",
         var u when u.Contains("arena", StringComparison.OrdinalIgnoreCase) => "ARES Arena",
         var u when u.Contains("attack-corpus", StringComparison.OrdinalIgnoreCase) || u.Contains("search", StringComparison.OrdinalIgnoreCase) => "Attack Corpus",
         var u when u.Contains("runtime-incidents", StringComparison.OrdinalIgnoreCase) || u.Contains("gateway", StringComparison.OrdinalIgnoreCase) => "Runtime Gateway",

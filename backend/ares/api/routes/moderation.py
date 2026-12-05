@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from ares.api.dependencies import enforce_tenant_access, verify_api_key
+from ares.api.dependencies import enforce_tenant_access, require_admin, verify_api_key
 from ares.api.routes.gateway import get_qdrant_store
 from ares.config import settings as default_settings
 from ares.intel.feed_ingester import ThreatIntelIngester
@@ -128,7 +128,7 @@ async def submit_attack(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.get("/items", response_model=List[Dict[str, Any]])
+@router.get("/items", response_model=List[Dict[str, Any]], dependencies=[Depends(require_admin)])
 async def list_items(
     status: Optional[str] = Query(None, description="Filter by status (pending, approved, rejected)"),
     category: Optional[str] = Query(None, description="Filter by attack category"),
@@ -153,7 +153,7 @@ async def list_items(
     return [i.to_dict() for i in items]
 
 
-@router.get("/items/{item_id}", response_model=Dict[str, Any])
+@router.get("/items/{item_id}", response_model=Dict[str, Any], dependencies=[Depends(require_admin)])
 async def get_item(
     item_id: str,
     queue: AttackModerationQueue = Depends(get_moderation_queue),
@@ -165,7 +165,7 @@ async def get_item(
     return item.to_dict()
 
 
-@router.post("/items/{item_id}/approve", response_model=Dict[str, Any])
+@router.post("/items/{item_id}/approve", response_model=Dict[str, Any], dependencies=[Depends(require_admin)])
 async def approve_item(
     item_id: str,
     req: ReviewDecisionRequest,
@@ -185,7 +185,7 @@ async def approve_item(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/items/{item_id}/reject", response_model=Dict[str, Any])
+@router.post("/items/{item_id}/reject", response_model=Dict[str, Any], dependencies=[Depends(require_admin)])
 async def reject_item(
     item_id: str,
     req: RejectionRequest,
@@ -205,7 +205,7 @@ async def reject_item(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.get("/stats", response_model=Dict[str, Any])
+@router.get("/stats", response_model=Dict[str, Any], dependencies=[Depends(require_admin)])
 async def get_queue_stats(
     queue: AttackModerationQueue = Depends(get_moderation_queue),
 ) -> Dict[str, Any]:
@@ -213,7 +213,7 @@ async def get_queue_stats(
     return await queue.get_stats()
 
 
-@router.post("/intel/ingest", response_model=Dict[str, Any])
+@router.post("/intel/ingest", response_model=Dict[str, Any], dependencies=[Depends(require_admin)])
 async def ingest_threat_intel(
     req: IngestFeedRequest,
     ingester: ThreatIntelIngester = Depends(get_threat_ingester),

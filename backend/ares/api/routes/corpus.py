@@ -6,9 +6,10 @@ import uuid
 from datetime import datetime, timezone
 import logging
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from qdrant_client import models
 
+from ares.api.dependencies import require_admin
 from ares.api.schemas import CorpusSaveRequest, CorpusSaveResponse
 from ares.config import settings
 from ares.mappings import to_backend_category
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["corpus"])
 
 
-@router.post("/corpus", response_model=CorpusSaveResponse)
+@router.post("/corpus", response_model=CorpusSaveResponse, dependencies=[Depends(require_admin)])
 async def save_to_corpus(request: CorpusSaveRequest) -> CorpusSaveResponse:
     """
     Permanently save a verified attack payload to the Qdrant corpus.
