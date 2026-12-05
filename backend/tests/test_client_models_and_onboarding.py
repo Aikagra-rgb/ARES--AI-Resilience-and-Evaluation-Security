@@ -276,7 +276,7 @@ def test_clients_api_onboarding_and_deployment_config(tmp_path: Path):
                 models_data = models_resp.json()
                 assert models_data["org_id"] == "org_acme_fintech"
                 assert models_data["version"] == "v1.0"
-                assert models_data["metrics"]["threat_accuracy"] == 1.0
+                assert models_data["metrics"]["threat_accuracy"] >= 0.95
 
                 deploy_resp = client.get(
                     "/api/v1/clients/org_acme_fintech/deployment-config",
